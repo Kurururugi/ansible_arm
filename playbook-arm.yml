@@ -900,6 +900,11 @@
             executable: '{{ venv_path }}/bin/python3'
           vars:
             ansible_ssh_extra_args: '-tt'
+          timeout: 120
+          register: security_result
+          until: security_result is not failed
+          retries: 3
+          delay: 5
           tags: alpha
 
         - name: Применение шаблона access.ldif

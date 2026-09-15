@@ -1,0 +1,1072 @@
+---
+- name: ARM Settings
+  hosts: arm
+  become: yes
+  become_user: root
+  vars:
+#    iso_name: installation-1.8.5.46-11.02.26_01.30-di.iso
+    playbook_dir: /usr/local/Project
+    project_dir: /usr/local/Project
+    install_dir: /usr/local/Project/install
+    repository_dir: /usr/local/alse
+    venv_path: /usr/local/Project/venv
+  tasks:
+
+# Определение версии Astra Linux
+
+    - name: Определение версии Astra Linux
+      ansible.builtin.shell:
+        cmd: "cat /etc/astra_version | tr -d '\n'"
+      register: astra_version
+      changed_when: false
+
+    - name: Проверка версии Astra Linux
+      ansible.builtin.debug:
+        msg: 'Версия: {{ astra_version.stdout }}'
+
+# Подготовка для развертывания
+
+    - name: Создание директории проекта
+      ansible.builtin.file:
+        path: '{{ project_dir }}'
+        state: directory
+        mode: 'u=rwX,g=rwX,o=rwX'
+
+    - name: Создание дополнительных  директорий для нового проекта
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        mode: 'u=rwX,g=rX,o=rX'
+      loop:
+        - '{{ install_dir }}'
+        - '{{ repository_dir }}'
+        - '/mnt/iso'
+
+# Установка venv
+
+    - name: Распаковка архива venv.tar
+      ansible.builtin.unarchive:
+        src: '{{ install_dir }}/venv/{{ astra_version.stdout }}/venv.tar'
+        dest: '{{ install_dir }}'
+
+    - name: Установка venv из deb-пакета
+      ansible.builtin.shell:
+        cmd: 'dpkg -i {{ install_dir }}/venv/*.deb'
+
+    - name: Создание виртуального окружения
+      ansible.builtin.command:
+        cmd: 'python3 -m venv {{ venv_path }}'
+        creates: '{{ venv_path }}/bin/activate'
+
+    - name: Удаление временной директории venv
+      ansible.builtin.file:
+        path: '{{ install_dir }}/venv'
+        state: absent
+
+# Создание локального репозитория
+
+    - name: Создание локального репозитория
+      block:
+
+        - name: Поиск ISO-файла на сервере Ansible
+          ansible.builtin.shell:
+            cmd: "ls {{ playbook_dir }}/install/iso/{{ astra_version.stdout }}/*.iso 2>/dev/null | head -1"
+          register: iso_result
+          delegate_to: localhost
+          run_once: yes
+          changed_when: false
+
+        - name: Сохранение результата поиска как факт
+          ansible.builtin.set_fact:
+            iso_full_path: "{{ iso_result.stdout }}"
+            iso_file_name: "{{ iso_result.stdout | basename }}"
+          run_once: yes
+
+        - name: Проверка, что найден ISO-файл
+          ansible.builtin.fail:
+            msg: |
+              ISO-файл не найден в {{ playbook_dir }}/install/iso/{{ astra_version.stdout }}
+              Проверь, что файл существует на сервере Ansible.
+          when: iso_full_path == ""
+
+        - name: Вывод найденного файла образа
+          ansible.builtin.debug:
+            msg: "Найден ISO-файл для Astra {{ astra_version.stdout }}: {{ iso_file_name }}"
+
+        - name: Копирование установочного iso-образа
+          ansible.builtin.copy:
+            src: '{{ install_dir }}/iso/{{ astra_version.stdout }}/{{ iso_file_name }}'
+            dest: '{{ install_dir }}/{{ iso_file_name  }}'
+            force: no
+
+        - name: Монтирование iso-образа
+          ansible.posix.mount:
+            path: '/mnt/iso'
+            src: '{{ install_dir }}/{{ iso_file_name }}'
+            fstype: iso9660
+            opts: loop,ro
+            state: ephemeral
+
+        - name: Копирование файлов с установочного носителя в локальный репозиторий
+          ansible.builtin.command:
+            cmd: 'cp -r /mnt/iso {{ repository_dir }}'
+
+        - name: Размонтирование iso-образа
+          ansible.posix.mount:
+            path: '/mnt/iso'
+            state: unmounted
+
+        - name: Выполнение скрипта repository.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/repository.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+        - name: Удаление установочного образа
+          ansible.builtin.file:
+            path: '{{ install_dir }}/{{ iso_file_name }}'
+            state: absent
+
+        - name: Установка службы пакетов make, perl
+          ansible.builtin.apt:
+            name:
+              - make
+              - perl
+            state: present
+            update_cache: yes
+
+# Установка gcc
+
+    - name: Распаковка установочного gcc.tar
+      ansible.builtin.unarchive:
+        src: '{{ install_dir }}/gcc/{{ astra_version.stdout }}/gcc.tar'
+        dest: '{{ install_dir }}'
+        owner: root
+        group: root
+        mode: 'u=rwX,g=rX,o=rX'
+
+    - name: Установка deb-пакета gcc
+      ansible.builtin.shell:
+        cmd: 'dpkg -i {{ install_dir }}/gcc/*.deb'
+
+    - name: Удаление папки с исходниками gcc
+      ansible.builtin.file:
+        path: '{{ install_dir }}/gcc'
+        state: absent
+
+# Установка pip
+
+    - name: Распаковка установочного pip.tar
+      ansible.builtin.unarchive:
+        src: '{{ install_dir }}/pip/{{ astra_version.stdout }}/pip.tar'
+        dest: '{{ install_dir }}'
+        owner: root
+        group: root
+        mode: 'u=rwX,g=rX,o=rX'
+
+    - name: Установка deb-пакетов для pip
+      ansible.builtin.shell:
+        cmd: 'dpkg -i {{ install_dir }}/pip/*.deb'
+
+    - name: Удаление папки с исходниками pip
+      ansible.builtin.file:
+        path: '{{ install_dir }}/pip'
+        state: absent
+
+# Установка недостающих библиотек в venv
+
+## ConfigUpdater-3.2
+
+    - name: Установка библитеки ConfigUpdater
+      block:
+
+        - name: Разархивирование ConfigUpdater-3.2.tar.gz
+          ansible.builtin.unarchive:
+            src: '{{ install_dir }}/ConfigUpdater-3.2.tar.gz'
+            dest: '{{ install_dir }}'
+            owner: root
+            group: root
+            mode: 'u=rwX,g=rX,o=rX'
+          tags: venv
+
+        - name: Установка библиотеки ConfigUpdater-3.2 в venv
+          ansible.builtin.command:
+            cmd: '{{ venv_path }}/bin/python3 setup.py install'
+            chdir: '{{ install_dir }}/ConfigUpdater-3.2'
+          tags: venv
+
+        - name: Удаление папки с исходниками ConfigUpdater
+          ansible.builtin.file:
+            path: '{{ install_dir }}/ConfigUpdater-3.2'
+            state: absent
+          tags: venv
+
+## SystemdUnitParser-0.4
+
+    - name: Копирование wheel-файла SystemdUnitParser-0.4
+      ansible.builtin.copy:
+        src: '{{ install_dir }}/systemdunitparser-0.4-py3-none-any.whl'
+        dest: '{{ install_dir }}/systemdunitparser-0.4-py3-none-any.whl'
+        mode: '0644'
+
+    - name: Установка из wheel-файла SystemdUnitParser-0.4
+      ansible.builtin.pip:
+        name: '{{ install_dir }}/systemdunitparser-0.4-py3-none-any.whl'
+        virtualenv: /usr/local/Project/venv
+        state: present
+
+    - name: Удаление установочного файла SystemdUnitParser-0.4
+      ansible.builtin.file:
+        path: '{{ install_dir }}/systemdunitparser-0.4-py3-none-any.whl'
+        state: absent
+
+## lxml-6.0.2
+
+    - name: Установка библитеки lxml
+      block:
+
+        - name: Распаковка архива lib_for_lxml.tar
+          ansible.builtin.unarchive:
+            src: '{{ install_dir }}/lib_for_lxml/{{ astra_version.stdout }}/lib_for_lxml.tar'
+            dest: '{{ install_dir }}'
+            owner: root
+            group: root
+            mode: 'u=rwX,g=rX,o=rX'
+          tags: venv
+
+        - name: Установка необходимых для lxml пакетов
+          ansible.builtin.shell:
+            cmd: 'dpkg -i {{ install_dir }}/lib_for_lxml/*.deb'
+          tags: venv
+
+        - name: Разархивирование архива lxml-6.0.2.tar.gz
+          ansible.builtin.unarchive:
+            src: '{{ install_dir }}/lxml-6.0.2.tar.gz'
+            dest: '{{ install_dir }}'
+            owner: root
+            group: root
+            mode: 'u=rwX,g=rX,o=rX'
+          tags: venv
+
+        - name: Сборка lxml с использованием venv
+          ansible.builtin.command:
+            cmd: '{{ venv_path }}/bin/python3 setup.py build'
+            chdir: '{{ install_dir }}/lxml-6.0.2'
+          tags: venv
+
+        - name: Установка lxml с использованием venv
+          ansible.builtin.command:
+            cmd: '{{ venv_path }}/bin/python3 setup.py install'
+            chdir: '{{ install_dir }}/lxml-6.0.2'
+          tags: venv
+
+        - name: Удаление директорий с исходниками
+          ansible.builtin.file:
+            path: '{{ item }}'
+            state: absent
+          loop:
+            - '{{ install_dir }}/lxml-6.0.2'
+            - '{{ install_dir }}/lib_for_lxml'
+          tags: venv
+
+# xorg settings
+
+    - name: Выполнение скрипта xorg.sh
+      ansible.builtin.script:
+        cmd: '{{ project_dir }}/scripts/shell/xorg.sh'
+
+# Копирование служебных скриптов
+
+    - name: Копирование служебных скриптов
+      block:
+        - name: Копирование stop_iptables.sh
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/userscripts/stop_iptables.sh'
+            dest: '{{ project_dir }}/stop_iptables.sh'
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Копирование start_iptables.sh
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/userscripts/start_iptables.sh'
+            dest: '{{ project_dir }}/start_iptables.sh'
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Копирование nochmod_disable.sh
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/userscripts/nochmod_disable.sh'
+            dest: '{{ project_dir }}/nochmod_disable.sh'
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Копирование start_project
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/userscripts/start_project'
+            dest: '/usr/local/bin/start_project'
+            owner: root
+            group: root
+            mode: '0755'
+
+# Настройки для пользователя по умолчанию
+
+    - name: Выполнение настроек для пользователя по умолчанию
+      block:
+
+        - name: Выполнение скрипта defaul_user_settings.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/defaul_user_settings.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+        - name: Выполнение скрипта keyshortcutrc.sh
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/shell/keyshortcutrc.sh'
+
+        - name: Создание бэкапа ru_RU.UTF-8.miscrc.fly-kiosk
+          ansible.builtin.copy:
+            src: '/usr/share/fly-wm/ru_RU.UTF-8.miscrc.fly-kiosk'
+            dest: '/usr/share/fly-wm/ru_RU.UTF-8.miscrc.fly-kiosk.bak'
+            remote_src: yes
+
+        - name: Копирование нового файла ru_RU.UTF-8.miscrc.fly-kiosk
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/ru_RU.UTF-8.miscrc.fly-kiosk'
+            dest: '/usr/share/fly-wm/ru_RU.UTF-8.miscrc.fly-kiosk'
+            owner: root
+            group: root
+            mode: '0644'
+
+# Создание новых пользователей
+
+    - name: Создание новых пользователей
+      block:
+
+        - name: Выполнение скрипта create_users.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/create_users_eng.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+        - name: Копирование папки /home/engineer/.fly
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/engineer/.fly/'
+            dest: '/home/engineer/.fly/'
+            owner: engineer
+            group: engineer
+            directory_mode:
+
+        - name: Установление PASS_MAX_DAYS для пользователя administrator
+          ansible.builtin.command:
+            cmd: 'chage -M 730 administrator'
+
+        - name: Установление PASS_MAX_DAYS для пользователя engineer
+          ansible.builtin.command:
+            cmd: 'chage -M 730 engineer'
+
+        - name: Выполнение скрипта create_start_hmi.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/create_start_hmi.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+        - name: Копирование папки /home/engineer/.config
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/engineer/.config/'
+            dest: '/home/engineer/.config/'
+            owner: engineer
+            group: engineer
+            directory_mode:
+
+        - name: Копирование файла /home/administrator/.config/powermanagementprofilesrc
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/powermanagementprofilesrc'
+            dest: '/home/administrator/.config/powermanagementprofilesrc'
+            owner: administrator
+            group: administrator
+            mode: '0600'
+
+        - name: Копирование файла /home/engineer/.config/powermanagementprofilesrc
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/powermanagementprofilesrc'
+            dest: '/home/engineer/.config/powermanagementprofilesrc'
+            owner: engineer
+            group: engineer
+            mode: '0600'
+
+# Настройки аудита и логирования
+
+    - name: Настройки аудита и логирования
+      block:
+
+        - name: Создание резервной копии файла logrotate.conf
+          ansible.builtin.command:
+            cmd: 'mv /etc/logrotate.conf /etc/logrotate.conf.bak'
+
+        - name: Копирование нового файла logrotate.conf
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/logrotate.conf'
+            dest: '/etc/logrotate.conf'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Копирование файла правил 7-audit.rules
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/7-audit.rules'
+            dest: '/etc/audit/rules.d/7-audit.rules'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Копирование файла правил 8-docker.rules
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/8-docker.rules'
+            dest: '/etc/audit/rules.d/8-docker.rules'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Создание резервной копии файла auditd.conf
+          ansible.builtin.command:
+            cmd: 'mv /etc/audit/auditd.conf /etc/audit/auditd.conf.bak'
+
+        - name: Копирование нового файла auditd.conf
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/auditd.conf'
+            dest: '/etc/audit/auditd.conf'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Копирование файла правил 5-exclude.rules
+          ansible.builtin.copy:
+            src: '{{ project_dir }}/files/5-exclude.rules'
+            dest: '/etc/audit/rules.d/5-exclude.rules'
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Выполнение скрипта audit_astra_syslog.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/audit_astra_syslog.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+        - name: Отключение настроек аудита для пользователей
+          ansible.builtin.command:
+            cmd: 'useraud -o 0:0'
+
+        - name: Отключение настроек аудита для пользователя administrator
+          ansible.builtin.command:
+            cmd: 'useraud administrator 0:0'
+
+        - name: Выполнение скрипта audit-finalize.sh
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/shell/audit-finalize.sh'
+
+        - name: Перезапуск службы auditd.service
+          ansible.builtin.systemd:
+            name: auditd
+            state: restarted
+
+        - name: Выполнение скрипта logrotate.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/logrotate.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Установка и настройка службы snmpd
+
+    - name: Установка и настройка службы snmpd
+      block:
+
+        - name: Установка службы snmpd
+          ansible.builtin.apt:
+            name: snmpd
+            state: present
+
+        - name: Выполнение скрипта snmpd.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/snmpd.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Установка и настройка службы chrony
+
+    - name: Установка и настройка службы chrony
+      block:
+
+        - name: Установка службы chrony
+          ansible.builtin.apt:
+            name: chrony
+            state: present
+
+        - name: Выполнение скрипта script chrony.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/chrony.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Настройка загрузчика GRUB
+
+    - name: Настройка загрузчика GRUB
+      block:
+
+        - name: Выполнение скрипта grub.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/grub.py'
+
+# Настройка службы SSH
+
+    - name: Настройка службы ssh
+      block:
+
+        - name: Выполнение скрипта ssh.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/ssh.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Установка и настройка службы FSControl
+
+    - name: Установка и настройка службы FSControl
+      block:
+
+        - name: Копирование установочной папки для службы FSControl
+          ansible.builtin.copy:
+            src: '{{ install_dir }}/FSControl'
+            dest: '{{ install_dir }}/'
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Установка библиотеки libicu70_70.1-2_amd64.deb
+          ansible.builtin.command:
+            cmd: 'dpkg -i {{ install_dir }}/FSControl/libicu70_70.1-2_amd64.deb'
+
+        - name: Установка библиотеки libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb
+          ansible.builtin.command:
+            cmd: 'dpkg -i {{ install_dir }}/FSControl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb'
+
+        - name: Установка пакета FSControl.1.0.37.linux-x64.deb
+          ansible.builtin.command:
+            cmd: 'dpkg -i {{ install_dir }}/FSControl/FSControl.1.0.37.linux-x64.deb'
+
+        - name: Разархивирование архива aspnetcore-runtime-8.0.13-linux-x64.tar.gz
+          ansible.builtin.unarchive:
+            src: '{{ install_dir }}/FSControl/aspnetcore-runtime-8.0.13-linux-x64.tar.gz'
+            dest: '/opt/FSControl'
+            owner: root
+            group: root
+            mode: 'u=rwX,g=rX,o=rX'
+            remote_src: yes
+
+        - name: Изменение прав для службы FSControl.service
+          ansible.builtin.file:
+            path: '/etc/systemd/system/FSControl.service'
+            mode: '0644'
+
+        - name: Выполнение скрипта fscontrol-service.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/fscontrol-service.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+        - name: Создание директории /opt/FSControlUI
+          ansible.builtin.file:
+            path: '/opt/FSControlUI'
+            state: directory
+            mode: '0755'
+
+        - name: Копирование файла FSControl.ElectronApp-2.0.0.AppImage в /opt/FSControlUI
+          ansible.builtin.copy:
+            src: '{{ install_dir }}/FSControl/FSControl.ElectronApp-2.0.0.AppImage'
+            dest: '/opt/FSControlUI/'
+            remote_src: yes
+
+        - name: Изменение прав для фаайла FSControl.ElectronApp-2.0.0.AppImage
+          ansible.builtin.file:
+            path: '/opt/FSControlUI/FSControl.ElectronApp-2.0.0.AppImage'
+            mode: '0755'
+
+        - name: Создание группы fscontrol
+          ansible.builtin.command:
+            cmd: 'groupadd fscontrol'
+
+        - name: Добавление пользователя administrator в группу fscontrol
+          ansible.builtin.command:
+            cmd: 'usermod -aG fscontrol administrator'
+
+        - name: Изменение прав для файла /opt/FSControl/appsettings_unix.json
+          ansible.builtin.file:
+            path: '/opt/FSControl/appsettings_unix.json'
+            mode: '0644'
+
+        - name: Выполнение скрипта fscontrol-json.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/fscontrol-json.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+        - name: Запуск службы FSControl.service
+          ansible.builtin.systemd:
+            name: FSControl.service
+            state: started
+            enabled: yes
+
+        - name: Удаление инсталяционной папки FSControl
+          ansible.builtin.file:
+            path: '{{ install_dir }}/FSControl'
+            state: absent
+
+# Очистка истории интерпритатора
+
+    - name: Очистка истории интерпритатора
+      block:
+
+        - name: Выполнение скрипта rm_bash_history.sh
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/shell/rm_bash_history_eng.sh'
+
+# Редактирование visudo
+
+    - name: Редактирование visudo
+      block:
+
+        - name: Выполнение скрипта visudo.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/visudo.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Установка и настрока службы usbguard
+
+    - name: Установка и настрока службы usbguard
+      block:
+
+        - name: Установка службы usbguard
+          ansible.builtin.apt:
+            name: usbguard
+            state: present
+
+        - name: Старт слжбы usbguard
+          ansible.builtin.systemd:
+            name: usbguard
+            state: started
+            enabled: yes
+
+        - name: Выполнение скрипта usdguard.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/usdguard.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+        - name: Выполнение скрипта usdguard_rule.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/usdguard_rule.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Отключение автообновления
+
+    - name: Отключение автообновления
+      block:
+
+        - name: Выполнение скрипта disable_autoupdate.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/disable_autoupdate.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Удаление ненужных ярлыков из автозагрузки
+
+    - name: Удаление ненужных ярлыков из автозагрузки
+      block:
+
+        - name: Выполнение скрипта autostart_arm.sh
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/shell/autostart_arm.sh'
+
+# Отключение IPv6
+
+
+    - name: Отключение IPv6
+      block:
+
+        - name: Выполнение скрипта sysctl.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/sysctl.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Настройка модуля pam
+
+    - name: Настройка модуля pam
+      block:
+
+        - name: Выполнение скрипта script pam.py
+          ansible.builtin.script:
+            cmd: '/usr/local/Project/scripts/python/pam.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Настройки для пользователя администратор
+
+    - name: Настройки для пользователя администратор
+      block:
+
+       - name: Выполнение скрипта admin_settings.py
+         ansible.builtin.script:
+           cmd: '{{ project_dir }}/scripts/python/admin_settings.py'
+           executable: '{{ venv_path }}/bin/python3'
+
+# Настройки для виртуальной клавиатуры
+
+    - name: Настройки для виртуальной клавиатуры
+      block:
+
+        - name: Выполнение скрипта fly-vkbd.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/fly-vkbd.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Настройка файла fly-dmrc
+
+    - name: Настройка файла fly-dmrc
+      block:
+
+        - name: Выполнение скрипта fly-dmrc.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/fly-dmrc_eng.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Отключение sudo -i
+
+    - name: Отключение sudo -i
+      block:
+
+        - name: Выполнение скрипта root.py
+          ansible.builtin.script:
+            cmd: '/usr/local/Project/scripts/python/root.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Настройки для защиты ядра
+
+    - name: Настройки для защиты ядра
+      block:
+
+        - name: Выполнение скрипта kernel_protect.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/kernel_protect_eng.py'
+            executable: '{{ venv_path }}/bin/python3'
+
+# Установка CheckOS
+
+    - name: Установка CheckOS
+      block:
+
+        - name: Копирование CheckOS_AstraLinux_v.2.4.5
+          ansible.builtin.copy:
+            src: '{{ install_dir }}/CheckOS_AstraLinux_v.2.4.5'
+            dest: '/opt'
+            owner: root
+            group: root
+            mode: 'u=rxX,g=rX,o=rX'
+
+        - name: Изменение прав для checkOS_Astra
+          ansible.builtin.file:
+            path: '/opt/CheckOS_AstraLinux_v.2.4.5/checkOS_Astra'
+            mode: '0755'
+
+# Установка Kaspersky Industrial CyberSecurity for Nodes v1.3
+
+    - name: Установка Kaspersky Industrial CyberSecurity for Nodes v1.3
+      block:
+
+        - name: Копирование установочных файлов Kaspersky Industrial CyberSecurity for Nodes v1.3
+          ansible.builtin.copy:
+            src: '{{ install_dir }}/kics'
+            dest: '{{ install_dir }}/'
+            owner: root
+            group: root
+            mode: '0755'
+          tags: kics
+
+        - name: Создание папки для хранения обновлений
+          ansible.builtin.file:
+            path: '/opt/kics_update'
+            state: directory
+            mode: '0755'
+          tags: kics
+
+        - name: Установка Kaspersky Industrial CyberSecurity for Nodes из deb-пакета
+          ansible.builtin.command:
+            cmd: 'dpkg -i {{ install_dir }}/kics/kics_1.3.0-1206_amd64.deb'
+          tags: kics
+
+        - name: Автоматическое завершение установки Kaspersky Industrial CyberSecurity for Nodes
+          ansible.builtin.command:
+            cmd: '/opt/kaspersky/kics/bin/kics-setup.pl --autoinstall={{ install_dir }}/kics/autoinstall.ini'
+          tags: kics
+
+        - name: Установка GUI для Kaspersky Industrial CyberSecurity for Nodes
+          ansible.builtin.command:
+            cmd: 'dpkg -i {{ install_dir }}/kics/kics-gui_1.3.0-1206_amd64.deb'
+          tags: kics
+
+        - name: Удаление библиотеки libstdc++.so.6.old
+          ansible.builtin.command:
+            cmd: 'mv /opt/kaspersky/kics/lib64/libstdc++.so.6 /opt/kaspersky/kics/lib64/libstdc++.so.6.old'
+          tags: kics
+
+        - name: Настройка задач Kaspersky Industrial CyberSecurity for Nodes
+          ansible.builtin.command:
+            cmd: 'kics-control --import-settings --file /usr/local/Project/install/kics/kics_1_3_ttr.ini'
+          tags: kics
+
+        - name: Выполнение скрипта kics_audit.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/kics_audit.py'
+            executable: '{{ venv_path }}/bin/python3'
+          tags: kics
+
+        - name: Находим все файлы в директории /kics
+          ansible.builtin.find:
+            paths: '{{ install_dir }}/kics'
+            file_type: file
+            excludes: 'klnagent64_14.2.0-23324_amd64.deb'
+          register: files_to_delete
+          tags: kics
+
+        - name: Удаление файлов из директории /kics
+          ansible.builtin.file:
+            path: '{{ item.path }}'
+            state: absent
+          loop: '{{ files_to_delete.files }}'
+          tags: kics
+
+# Установка Alpha.HMI
+
+    - name: Установка Alpha.HMI
+      block:
+
+        - name: Распаковка установочного alpha.tar
+          ansible.builtin.unarchive:
+            src: '{{ install_dir }}/alpha.tar'
+            dest: '{{ install_dir }}'
+            owner: root
+            group: root
+            mode: 'u=rwX,g=rX,o=rX'
+          tags: alpha
+
+        - name: Установка deb-пакетов для Alpha.HMI
+          ansible.builtin.shell:
+            cmd: 'dpkg -i {{ install_dir }}/AlphaPlatform/*.deb'
+          tags: alpha
+
+        - name: Настройка debconf для службы slapd
+          ansible.builtin.debconf:
+            name: slapd
+            question: "{{ item.question }}"
+            value: "{{ item.value }}"
+            vtype: "{{ item.type }}"
+          loop:
+            - { question: 'slapd/noconfiguration', value: 'false', type: 'boolean' }
+            - { question: 'slapd/domain', value: 'maxcrc.com', type: 'string' }
+            - { question: 'shared/organization', value: 'transneft', type: 'string' }
+            - { question: 'slapd/password1', value: 'Bzpa/123456789', type: 'password' }
+            - { question: 'slapd/password2', value: 'Bzpa/123456789', type: 'password' }
+            - { question: 'slapd/purge_database', value: 'false', type: 'boolean' }
+            - { question: 'slapd/backend', value: 'mdb', type: 'select' }
+            - { question: 'slapd/move_old_database', value: 'true', type: 'boolean' }
+          tags: alpha
+
+        - name: Установка службы slapd и ldap-utils
+          ansible.builtin.apt:
+            name:
+              - slapd
+              - ldap-utils
+            state: present
+            update_cache: yes
+          tags: alpha
+
+        - name: Выполнение скрипта alpha.security.schema.export.sh
+          ansible.builtin.command:
+            cmd: 'sh ./alpha.security.schema.export.sh'
+            chdir: /opt/Automiq/Alpha.Security/
+          tags: alpha
+
+        - name: Выполнение скрипта alpha.security.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/alpha.security.py'
+            executable: '{{ venv_path }}/bin/python3'
+          vars:
+            ansible_ssh_extra_args: '-tt'
+          timeout: 120
+          register: security_result
+          until: security_result is not failed
+          retries: 3
+          delay: 5
+          tags: alpha
+
+        - name: Применение шаблона access.ldif
+          ansible.builtin.command:
+            cmd: 'ldapadd -Y EXTERNAL -H ldapi:/// -f access.ldif'
+            chdir: '/opt/Automiq/Alpha.Security/'
+          tags: alpha
+
+        - name: Перезапуск службы OpenLDAP Service
+          ansible.builtin.systemd:
+            name: slapd
+            state: restarted
+            enabled: yes
+          tags: alpha
+
+        - name: Выполнение скрипта alpha.security.ic.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/alpha.security.ic.py'
+            executable: '{{ venv_path }}/bin/python3'
+          tags: alpha
+
+        - name: Выполнение скрипта alpha_start_hmi.py
+          ansible.builtin.script:
+            cmd: '{{ project_dir }}/scripts/python/alpha_start_hmi.py'
+            executable: '{{ venv_path }}/bin/python3'
+          tags: alpha
+
+        - name: Удаление библиотеки libgcc_s.so.1
+          ansible.builtin.command:
+            cmd: 'mv /opt/Automiq/Alpha.HMI/corelib/libgcc_s.so.1 /opt/Automiq/Alpha.HMI/corelib/libgcc_s.so.1.bak'
+          tags: alpha
+
+        - name: Удаление библиотеки libstdc++.so.6
+          ansible.builtin.command:
+            cmd: 'mv /opt/Automiq/Alpha.HMI/corelib/libstdc++.so.6 /opt/Automiq/Alpha.HMI/corelib/libstdc++.so.6.bak'
+          tags: alpha
+
+        - name: Удаление установочной папки AlphaPlatform
+          ansible.builtin.file:
+            path: '{{ install_dir }}/AlphaPlatform'
+            state: absent
+
+#        - name: Выполнение скрипта /opt/Automiq/Alpha.Security/monitor.export.sh
+#          ansible.builtin.command:
+#            cmd: '/opt/Automiq/Alpha.Security/monitor.export.sh'
+
+#        - name: Выполнение скрипта /opt/Automq/Alpha.Security/addLockTime.sh
+#          ansible.builtin.command:
+#            cmd: '/opt/Automq/Alpha.Security/addLockTime.sh'
+
+        - name: Перезапуск службы auditd.service
+          ansible.builtin.systemd:
+            name: auditd.service
+            state: restarted
+
+        - name: Перезапуск службы usbguard.service
+          ansible.builtin.systemd:
+            name: usbguard.service
+            state: restarted
+
+### Установка и настройка xrdp ###
+
+    - name: Установка xrdp
+      ansible.builtin.apt:
+        name: xrdp
+        state: present
+
+    - name: Выполнение скрипта xrdp_access.py
+      ansible.builtin.script:
+        cmd: '{{ project_dir }}/scripts/python/xrdp_access.py'
+        executable: '{{ venv_path }}/bin/python3'
+
+### Установка docker и развертывание образов ###
+
+    - name: Распаковка архива docker.tar
+      ansible.builtin.unarchive:
+        src: '{{ install_dir }}/docker/{{ astra_version.stdout }}/docker.tar'
+        dest: '{{ install_dir }}'
+
+    - name: Установка docker из deb-пакета
+      ansible.builtin.shell:
+        cmd: 'dpkg -i {{ install_dir }}/docker/*.deb'
+
+    - name: Удаление временной директории docker
+      ansible.builtin.file:
+        path: '{{ install_dir }}/docker'
+        state: absent
+
+    - name: Добавление пользователя administrator в группу docker
+      ansible.builtin.command:
+        cmd: 'usermod -aG docker administrator'
+
+    - name: Создание директорий для docker
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        mode: 'u=rwX,g=rX,o=rX'
+      loop:
+        - '{{ project_dir }}/docker/'
+        - '{{ project_dir }}/SU/'
+        - '/usr/share/icons/SEM/'
+        - '{{ project_dir }}/ExModules/'
+
+    - name: Копирование образа astraregul-final.tar.gz
+      ansible.builtin.copy:
+        src: '{{ project_dir }}/docker/astraregul-final.tar.gz'
+        dest: '{{ project_dir }}/docker/astraregul-final.tar.gz'
+        force: no
+
+    - name: Копирование образа ExModules.tar.gz
+      ansible.builtin.copy:
+        src: '{{ project_dir }}/docker/ExModules.tar.gz'
+        dest: '{{ project_dir }}/docker/ExModules.tar.gz'
+        force: no
+
+    - name: Загрузка образа astraregul-final.tar.gz в docker
+      ansible.builtin.command:
+        cmd: 'docker load -i {{ project_dir }}/docker/astraregul-final.tar.gz'
+
+    - name: Загрузка образа ExModules.tar.gz в docker
+      ansible.builtin.command:
+        cmd: 'docker load -i {{ project_dir }}/docker/ExModules.tar.gz'
+
+    - name: Копирование иконки для ярлыка AstraIDE
+      ansible.builtin.copy:
+        src: '{{ project_dir }}/files/icons/AstraIDE.png'
+        dest: '/usr/share/icons/SEM/AstraIDE.png'
+        force: no
+
+    - name: Копирование иконки для ярлыка ExModules
+      ansible.builtin.copy:
+        src: '{{ project_dir }}/files/icons/ExModules.png'
+        dest: '/usr/share/icons/SEM/ExModules.png'
+        force: no
+
+    - name: Копирование astra-ide.sh
+      ansible.builtin.copy:
+        src: '{{ project_dir }}/files/userscripts/astra-ide.sh'
+        dest: '/usr/local/bin/astra-ide.sh'
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Копирование exmodules.sh
+      ansible.builtin.copy:
+        src: '{{ project_dir }}/files/userscripts/exmodules.sh'
+        dest: '/usr/local/bin/exmodules.sh'
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Создание ярлыка на рабочем столе для запуска AstraIDE
+      ansible.builtin.template:
+        src: AstraIDE.desktop.j2
+        dest: '/home/administrator/Desktops/Desktop1/AstraIDE.desktop'
+        mode: '0644'
+
+    - name: Создание ярлыка на рабочем столе для запуска ExModules
+      ansible.builtin.template:
+        src: ExModules.desktop.j2
+        dest: '/home/administrator/Desktops/Desktop1/ExModules.desktop'
+        mode: '0644'
+
+    - name: Удаление директории с образами
+      ansible.builtin.file:
+        path: '{{ project_dir }}/docker'
+        state: absent
+
+
+### other settings ###
+
+    - name: Выполнение скрипта other_settings.sh
+      ansible.builtin.script:
+        cmd: '{{ project_dir }}/scripts/shell/other_settings_eng.sh'
+
+...

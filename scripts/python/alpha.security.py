@@ -5,10 +5,10 @@ import subprocess
 
 if not os.path.isfile('/opt/Automiq/Alpha.Security/access.ldif'):
     os.system('touch /opt/Automiq/Alpha.Security/access.ldif')
-os.system('echo "dn: olcDatabase={1}mdb,cn=config" > touch /opt/Automiq/Alpha.Security/access.ldif')
-os.system('echo "changetype: modify" >> touch /opt/Automiq/Alpha.Security/access.ldif')
-os.system('echo "replace: olcAccess" >> touch /opt/Automiq/Alpha.Security/access.ldif')
-os.system('echo "olcAccess: {0}to * by users write by * read" >> touch /opt/Automiq/Alpha.Security/access.ldif')
+os.system('echo "dn: olcDatabase={1}mdb,cn=config" > /opt/Automiq/Alpha.Security/access.ldif')
+os.system('echo "changetype: modify" >> /opt/Automiq/Alpha.Security/access.ldif')
+os.system('echo "replace: olcAccess" >> /opt/Automiq/Alpha.Security/access.ldif')
+os.system('echo "olcAccess: {0}to * by users write by * read" >> /opt/Automiq/Alpha.Security/access.ldif')
 
 result = subprocess.run('/opt/Automiq/Alpha.Security/Utils/alpha.security.crypter',
                         input='Bzpa/123456789',
