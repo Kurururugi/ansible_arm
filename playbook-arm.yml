@@ -4,7 +4,6 @@
   become: yes
   become_user: root
   vars:
-#    iso_name: installation-1.8.5.46-11.02.26_01.30-di.iso
     playbook_dir: /usr/local/Project
     project_dir: /usr/local/Project
     install_dir: /usr/local/Project/install
