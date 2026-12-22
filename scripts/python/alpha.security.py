@@ -15,7 +15,18 @@ result = subprocess.run('/opt/Automiq/Alpha.Security/Utils/alpha.security.crypte
                         capture_output=True,
                         text=True)
 
-password = result.stdout.lstrip('Crypter application has been started...\nType a password: Encrypted password: ')
+#password = result.stdout.lstrip('Crypter application has been started...\nType a password: Encrypted password: ')
+# password = None
+# for line in result.stdout.splitlines():
+#     if line.startswith('Encrypted password:'):
+#         password = line.split(':', 1)[1].strip()
+#         break
+
+password = None
+for line in result.stdout.splitlines():
+   if 'Encrypted password' in line:
+      password = line.split('Encrypted password: ', 1)[1].strip()
+      break
 
 if not os.path.isfile('/opt/Automiq/Alpha.Security/alpha.security.agent.xml'):
     os.system('cp /opt/Automiq/Alpha.Security/alpha.security.agent.xml /opt/Automiq/Alpha.Security/alpha.security.agent.xml.bak')
